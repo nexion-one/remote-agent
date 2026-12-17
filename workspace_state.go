@@ -147,6 +147,7 @@ func handleBuildSnapshot(id interface{}, params json.RawMessage) RPCResponse {
 		"workspace_id": ws.ID,
 		"version":      version,
 		"entry_count":  len(entries),
+		"truncated":    len(entries) >= maxSnapshotEntries,
 		"entries":      entries,
 	})
 }
@@ -181,6 +182,7 @@ func handleGetSnapshot(id interface{}, params json.RawMessage) RPCResponse {
 		"workspace_id": ws.ID,
 		"version":      version,
 		"entry_count":  len(entries),
+		"truncated":    len(entries) >= maxSnapshotEntries,
 		"entries":      entries,
 	})
 }
@@ -194,12 +196,27 @@ var skipDirs = map[string]bool{
 	"vendor": false, // don't skip vendor by default
 }
 
-func scanWorktree(root string, showHidden bool, maxDepth int) []SnapshotEntry {
-	var entries []SnapshotEntry
+// maxSnapshotEntries bounds one snapshot. A workspace rooted somewhere
+// huge (a home folder, a server's data directory) otherwise produced a push
+// of hundreds of megabytes every ten seconds, which the app had to decode
+// faster than it arrived.
+const maxSnapshotEntries = 50000
 
+func scanWorktree(root string, showHidden bool, maxDepth int) []SnapshotEntry {
+	entries, _ := scanWorktreeLimited(root, showHidden, maxDepth, maxSnapshotEntries)
+	return entries
+}
+
+// scanWorktreeLimited walks at most limit entries; truncated says whether
+// the walk stopped early.
+func scanWorktreeLimited(root string, showHidden bool, maxDepth int, limit int) (entries []SnapshotEntry, truncated bool) {
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip errors silently
+		}
+		if len(entries) >= limit {
+			truncated = true
+			return filepath.SkipAll
 		}
 
 		rel, _ := filepath.Rel(root, path)
@@ -257,7 +274,7 @@ func scanWorktree(root string, showHidden bool, maxDepth int) []SnapshotEntry {
 		return nil
 	})
 
-	return entries
+	return entries, truncated
 }
 
 // Workspace-aware wrappers over the path-based methods.
@@ -482,6 +499,7 @@ func (ws *Workspace) watchLoop() {
 					"workspace_id": ws.ID,
 					"version":      version,
 					"entry_count":  len(entries),
+					"truncated":    len(entries) >= maxSnapshotEntries,
 					"entries":      entries,
 				},
 			}
